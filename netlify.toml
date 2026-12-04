@@ -1,0 +1,7 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  # Vite 8 / Rolldown wymagają Node 20.19+ lub 22.12+; domyślny Node 18 na Netlify nie działa.
+  NODE_VERSION = "24"
