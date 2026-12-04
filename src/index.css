@@ -1,21 +1,21 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
 
-@layer base {
-  body {
-    @apply bg-black;
+@theme {
+  --animate-pulse-neon: pulse-neon 1.5s ease-in-out infinite;
+
+  @keyframes pulse-neon {
+    0%,
+    100% {
+      filter: drop-shadow(0 0 4px #8b5cf6) drop-shadow(0 0 12px #8b5cf6);
+    }
+    50% {
+      filter: drop-shadow(0 0 8px #ec4899) drop-shadow(0 0 24px #8b5cf6);
+    }
   }
 }
 
-@keyframes textShadowPulse {
-  0% {
-    text-shadow: 0 0 4px #22d3ee, 0 0 11px #22d3ee, 0 0 19px #22d3ee;
-  }
-  50% {
-    text-shadow: 0 0 4px #ec4899, 0 0 11px #ec4899, 0 0 19px #ec4899;
-  }
-  100% {
-    text-shadow: 0 0 4px #22d3ee, 0 0 11px #22d3ee, 0 0 19px #22d3ee;
+@layer base {
+  body {
+    @apply bg-black text-cyan-400 antialiased;
   }
 }

@@ -1,566 +1,439 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
+import { NeonButton } from './components/NeonButton.tsx';
+import { useWakeLock } from './hooks/useWakeLock.ts';
+import { detectLang, isLang, TEXTS } from './i18n.ts';
+import { BeepAlarm } from './lib/alarm.ts';
+import {
+  isBoolean,
+  isNullableNumber,
+  isString,
+  isStringArray,
+  usePersistentState,
+} from './lib/storage.ts';
+import { durationToTarget, formatClock, formatRemaining, nextOccurrence, parseMinutes } from './lib/time.ts';
+import { embedUrl, parseYoutubeId, watchUrl } from './lib/youtube.ts';
 
-// Stałe tekstowe w zależności od języka
-const TEXTS = {
-  en: {
-    appNamePlaceholder: 'Enter app name',
-    setEndTimeLabel: 'Set end time (HH:mm)',
-    setDurationLabel: 'Or set duration (minutes)',
-    useDefaultSoundLabel: 'Use default sound or YouTube',
-    defaultSound: 'Default Sound',
-    youtubeVideo: 'YouTube Video',
-    youtubeUrlPlaceholder: 'Enter YouTube video URL',
-    startTimer: 'Start Timer',
-    reset: 'Reset',
-    alarmSetTo: 'Alarm set to:',
-    closeVideo: 'Close Video',
-    noCookies: 'This app stores some data locally to remember your preferences.',
-    advanced: 'Advanced',
-    themes: 'Themes',
-    history: 'History',
-    timerHistory: 'Timer History',
-    nameHistory: 'Name History',
-    clearHistory: 'Clear History',
-  },
-  pl: {
-    appNamePlaceholder: 'Wpisz nazwę aplikacji',
-    setEndTimeLabel: 'Ustaw czas zakończenia (HH:mm)',
-    setDurationLabel: 'Lub ustaw czas trwania (minuty)',
-    useDefaultSoundLabel: 'Użyj domyślnego dźwięku lub YouTube',
-    defaultSound: 'Domyślny dźwięk',
-    youtubeVideo: 'Wideo YouTube',
-    youtubeUrlPlaceholder: 'Wpisz URL wideo YouTube',
-    startTimer: 'Rozpocznij odliczanie',
-    reset: 'Resetuj',
-    alarmSetTo: 'Alarm ustawiony na:',
-    closeVideo: 'Zamknij wideo',
-    noCookies: 'Ta aplikacja przechowuje niektóre dane lokalnie, aby zapamiętać Twoje preferencje.',
-    advanced: 'Zaawansowane',
-    themes: 'Motywy',
-    history: 'Historia',
-    timerHistory: 'Historia Liczników',
-    nameHistory: 'Historia Nazw',
-    clearHistory: 'Wyczyść historię',
-  },
-};
+type TimerPreset = { type: 'endTime' | 'duration'; value: string };
 
-// Funkcja do detekcji urządzeń mobilnych
-const isMobileDevice = () => {
-  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-};
-
-// Funkcja do wyciągania ID wideo z URL YouTube
-const getYoutubeVideoId = (url) => {
-  const regex = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/;
-  const match = url.match(regex);
-  return match ? match[1] : '';
-};
-
-// Funkcja do otwierania wideo w aplikacji YouTube na Androidzie
-const openYoutubeInApp = (videoId) => {
-  const appUrl = `vnd.youtube://${videoId}`;
-  const webUrl = `https://www.youtube.com/watch?v=${videoId}`;
-
-  // Próbujemy otworzyć wideo w aplikacji
-  window.location.href = appUrl;
-
-  // Jeśli aplikacja nie jest zainstalowana, przekierowujemy do przeglądarki
-  setTimeout(() => {
-    if (!document.hidden) {
-      window.location.href = webUrl;
-    }
-  }, 500); // Czekamy 500 ms na reakcję aplikacji
-};
-
-// Komponent przycisku z animacją
-const AnimatedButton = React.memo(({ onClick, children, color, shadowColor }) => {
-  return (
-    <button
-      onClick={onClick}
-      className={`px-6 py-2 rounded-lg transition-all duration-300 font-bold text-black`}
-      style={{
-        backgroundColor: color,
-        boxShadow: `0 0 5px ${shadowColor}, 0 0 10px ${shadowColor}, 0 0 20px ${shadowColor}`,
-        filter: 'brightness(40%)', // Domyślnie ciemniejszy o 60%
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.filter = 'brightness(100%)'; // Rozjaśnij po najechaniu
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.filter = 'brightness(40%)'; // Przywróć ciemniejszy stan
-      }}
-    >
-      {children}
-    </button>
+const isTimerPresetArray = (v: unknown): v is TimerPreset[] =>
+  Array.isArray(v) &&
+  v.every(
+    (item: unknown) =>
+      typeof item === 'object' &&
+      item !== null &&
+      'type' in item &&
+      'value' in item &&
+      (item.type === 'endTime' || item.type === 'duration') &&
+      typeof item.value === 'string',
   );
-});
 
-// Główny komponent aplikacji
-const App = () => {
-  const [isRunning, setIsRunning] = useState(false);
+const HISTORY_LIMIT = 5;
+
+/** Dodaje element na początek listy bez duplikatów i przycina do limitu. */
+function pushUnique<T>(list: T[], item: T, same: (a: T, b: T) => boolean = Object.is): T[] {
+  return [item, ...list.filter((x) => !same(x, item))].slice(0, HISTORY_LIMIT);
+}
+
+const inputClass =
+  'w-full rounded-lg border-2 border-cyan-400 bg-black p-2 text-cyan-400 placeholder-cyan-700 focus:border-purple-500 focus:outline-none';
+
+export default function App() {
+  const ids = useId();
+
+  // Ustawienia zapamiętywane w przeglądarce
+  const [lang, setLang] = usePersistentState('lang', detectLang(), isLang);
+  const t = TEXTS[lang];
+  const [appName, setAppName] = usePersistentState('appName', t.defaultAppName, isString);
+  const [useDefaultSound, setUseDefaultSound] = usePersistentState('useDefaultSound', true, isBoolean);
+  const [youtubeUrl, setYoutubeUrl] = usePersistentState('youtubeUrl', '', isString);
+  const [youtubeHistory, setYoutubeHistory] = usePersistentState<string[]>('youtubeHistory', [], isStringArray);
+  const [timerHistory, setTimerHistory] = usePersistentState<TimerPreset[]>('timerHistory', [], isTimerPresetArray);
+  const [nameHistory, setNameHistory] = usePersistentState<string[]>('nameHistory', [], isStringArray);
+  // Moment alarmu (ms) – zapisany, więc odświeżenie strony nie gubi odliczania
+  const [targetAt, setTargetAt] = usePersistentState<number | null>('targetAt', null, isNullableNumber);
+
+  // Stan formularza i interfejsu
   const [endTime, setEndTime] = useState('');
-  const [customMinutes, setCustomMinutes] = useState('');
-  const [timeLeft, setTimeLeft] = useState({ minutes: 0, seconds: 0 });
-  const [youtubeUrl, setYoutubeUrl] = useState('https://youtu.be/dQw4w9WgXcQ');
-  const [useDefaultSound, setUseDefaultSound] = useState(true);
-  const [showYoutubeVideo, setShowYoutubeVideo] = useState(false);
-  const [appName, setAppName] = useState('Synthwave Timer');
-  const [isEditingName, setIsEditingName] = useState(true);
-  const [alarmTime, setAlarmTime] = useState('');
-  const [isEnglish, setIsEnglish] = useState(true);
+  const [minutes, setMinutes] = useState('');
+  const [error, setError] = useState('');
+  const [ringing, setRinging] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [youtubeHistory, setYoutubeHistory] = useState([]);
-  const [timerHistory, setTimerHistory] = useState([]);
-  const [nameHistory, setNameHistory] = useState([]);
-  const audioElement = useRef(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [alarm] = useState(() => new BeepAlarm());
 
-  const texts = TEXTS[isEnglish ? 'en' : 'pl'];
+  const isRunning = targetAt !== null;
+  const remaining = isRunning ? targetAt - now : 0;
+  const videoId = useDefaultSound ? null : parseYoutubeId(youtubeUrl);
 
-  // Zapisywanie ustawień w localStorage
+  useWakeLock(isRunning || ringing);
+
+  // Odświeżanie wyświetlanego czasu
   useEffect(() => {
-    const savedAppName = localStorage.getItem('appName');
-    const savedYoutubeUrl = localStorage.getItem('youtubeUrl');
-    const savedUseDefaultSound = localStorage.getItem('useDefaultSound');
-    const savedIsEnglish = localStorage.getItem('isEnglish');
-    const savedYoutubeHistory = localStorage.getItem('youtubeHistory');
-    const savedTimerHistory = localStorage.getItem('timerHistory');
-    const savedNameHistory = localStorage.getItem('nameHistory');
+    if (!isRunning) return;
+    const id = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [isRunning]);
 
-    if (savedAppName) setAppName(savedAppName);
-    if (savedYoutubeUrl) setYoutubeUrl(savedYoutubeUrl);
-    if (savedUseDefaultSound) setUseDefaultSound(savedUseDefaultSound === 'true');
-    if (savedIsEnglish) setIsEnglish(savedIsEnglish === 'true');
-    if (savedYoutubeHistory) setYoutubeHistory(JSON.parse(savedYoutubeHistory));
-    if (savedTimerHistory) setTimerHistory(JSON.parse(savedTimerHistory));
-    if (savedNameHistory) setNameHistory(JSON.parse(savedNameHistory));
-  }, []);
-
+  // Jeden timer ustawiony na dokładny moment alarmu – odporny na dryf i dławienie kart w tle
   useEffect(() => {
-    localStorage.setItem('appName', appName);
-  }, [appName]);
+    if (targetAt === null) return;
+    const id = window.setTimeout(
+      () => {
+        setTargetAt(null);
+        setRinging(true);
+      },
+      Math.max(0, targetAt - Date.now()),
+    );
+    return () => window.clearTimeout(id);
+  }, [targetAt, setTargetAt]);
 
+  // Dźwięk alarmu (YouTube odtwarza się w osadzonym odtwarzaczu)
   useEffect(() => {
-    localStorage.setItem('youtubeUrl', youtubeUrl);
-  }, [youtubeUrl]);
+    if (!ringing || videoId) return;
+    alarm.start();
+    navigator.vibrate?.([300, 200, 300, 200, 300]);
+    return () => alarm.stop();
+  }, [ringing, videoId, alarm]);
 
+  // Tytuł karty pokazuje pozostały czas
   useEffect(() => {
-    localStorage.setItem('useDefaultSound', useDefaultSound);
-  }, [useDefaultSound]);
-
-  useEffect(() => {
-    localStorage.setItem('isEnglish', isEnglish);
-  }, [isEnglish]);
-
-  useEffect(() => {
-    localStorage.setItem('youtubeHistory', JSON.stringify(youtubeHistory));
-  }, [youtubeHistory]);
-
-  useEffect(() => {
-    localStorage.setItem('timerHistory', JSON.stringify(timerHistory));
-  }, [timerHistory]);
+    document.title = ringing
+      ? `⏰ ${t.timeUp} · ${appName}`
+      : isRunning
+        ? `${formatRemaining(remaining)} · ${appName}`
+        : appName || 'Liczniczek';
+  }, [ringing, isRunning, remaining, appName, t.timeUp]);
 
   useEffect(() => {
-    localStorage.setItem('nameHistory', JSON.stringify(nameHistory));
-  }, [nameHistory]);
+    document.documentElement.lang = lang;
+  }, [lang]);
 
-  // Dodaj URL YouTube do historii (bez powtórzeń)
-  const addToYoutubeHistory = (url) => {
-    if (!youtubeHistory.includes(url)) {
-      setYoutubeHistory((prev) => [url, ...prev].slice(0, 5)); // Maksymalnie 5 pozycji
+  const startTimer = (event: FormEvent) => {
+    event.preventDefault();
+    setError('');
+
+    const parsedMinutes = parseMinutes(minutes);
+    const target = endTime ? nextOccurrence(endTime) : parsedMinutes ? durationToTarget(parsedMinutes) : null;
+    if (target === null) {
+      setError(t.errorNoTime);
+      return;
     }
-  };
-
-  // Dodaj timer do historii
-  const addToTimerHistory = (timer) => {
-    setTimerHistory((prev) => [timer, ...prev].slice(0, 5)); // Maksymalnie 5 pozycji
-  };
-
-  // Dodaj nazwę do historii
-  const addToNameHistory = (name) => {
-    if (!nameHistory.includes(name)) {
-      setNameHistory((prev) => [name, ...prev].slice(0, 5)); // Maksymalnie 5 pozycji
+    if (!useDefaultSound && !videoId) {
+      setError(t.errorYoutube);
+      return;
     }
+
+    // Kliknięcie to gest użytkownika – odblokowujemy dźwięk, by alarm mógł zagrać później
+    alarm.unlock();
+
+    setNow(Date.now());
+    setTargetAt(target);
+    setTimerHistory((h) =>
+      pushUnique(
+        h,
+        endTime ? { type: 'endTime', value: endTime } : { type: 'duration', value: minutes.trim() },
+        (a, b) => a.type === b.type && a.value === b.value,
+      ),
+    );
+    if (appName.trim()) setNameHistory((h) => pushUnique(h, appName.trim()));
+    if (!useDefaultSound) setYoutubeHistory((h) => pushUnique(h, youtubeUrl.trim()));
   };
 
-  // Funkcja do czyszczenia historii
+  const resetTimer = () => {
+    setTargetAt(null);
+    setRinging(false);
+    setEndTime('');
+    setMinutes('');
+    setError('');
+  };
+
   const clearHistory = () => {
     setYoutubeHistory([]);
     setTimerHistory([]);
     setNameHistory([]);
-    localStorage.removeItem('youtubeHistory');
-    localStorage.removeItem('timerHistory');
-    localStorage.removeItem('nameHistory');
   };
 
-  // Funkcja do odtwarzania alarmu
-  const playAlarm = useCallback(() => {
-    if (useDefaultSound) {
-      if (audioElement.current) {
-        audioElement.current.play().catch((err) => console.warn('Error playing sound:', err));
-      }
-    } else if (isMobileDevice()) {
-      const videoId = getYoutubeVideoId(youtubeUrl);
-      if (videoId) {
-        openYoutubeInApp(videoId); // Używamy funkcji do otwierania w aplikacji
-      }
+  const applyPreset = (preset: TimerPreset) => {
+    if (preset.type === 'endTime') {
+      setEndTime(preset.value);
+      setMinutes('');
     } else {
-      setShowYoutubeVideo(true);
+      setMinutes(preset.value);
+      setEndTime('');
     }
-  }, [useDefaultSound, youtubeUrl]);
+  };
 
-  // Funkcja do obsługi zakończenia odliczania
-  const handleTimerEnd = useCallback(() => {
-    setIsRunning(false);
-    playAlarm();
-    if (!useDefaultSound) {
-      addToYoutubeHistory(youtubeUrl); // Dodaj URL do historii
-    }
-  }, [playAlarm, useDefaultSound, youtubeUrl]);
-
-  // Funkcja obliczająca pozostały czas
-  const calculateTimeLeft = useCallback((end) => {
-    const [endHours, endMinutes] = end.split(':').map(Number);
-    const now = new Date();
-    const endTime = new Date();
-
-    endTime.setHours(endHours, endMinutes, 0, 0);
-
-    if (endTime < now) {
-      endTime.setDate(endTime.getDate() + 1);
-    }
-
-    const diff = endTime.getTime() - now.getTime();
-    return {
-      minutes: Math.floor(diff / (1000 * 60)),
-      seconds: Math.floor((diff % (1000 * 60)) / 1000),
+  // Escape wyłącza dzwoniący alarm
+  useEffect(() => {
+    if (!ringing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRinging(false);
     };
-  }, []);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [ringing]);
 
-  // Funkcja obliczająca godzinę alarmu dla niestandardowych minut
-  const calculateAlarmTime = useCallback((durationMinutes) => {
-    const now = new Date();
-    const alarm = new Date(now.getTime() + durationMinutes * 60 * 1000);
-    return alarm.toTimeString().slice(0, 5);
-  }, []);
-
-  // Obsługa logiki odliczania
-  useEffect(() => {
-    if (!isRunning) return;
-
-    const interval = setInterval(() => {
-      const remainingTime = endTime
-        ? calculateTimeLeft(endTime)
-        : { minutes: timeLeft.minutes, seconds: timeLeft.seconds - 1 };
-
-      if (remainingTime.minutes <= 0 && remainingTime.seconds <= 0) {
-        handleTimerEnd();
-      } else {
-        if (remainingTime.seconds < 0) {
-          remainingTime.minutes -= 1;
-          remainingTime.seconds = 59;
-        }
-        setTimeLeft(remainingTime);
-      }
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [isRunning, endTime, timeLeft, calculateTimeLeft, handleTimerEnd]);
-
-  // Inicjalizacja dźwięku
-  useEffect(() => {
-    audioElement.current = new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3');
-    return () => {
-      if (audioElement.current) {
-        audioElement.current.pause();
-        audioElement.current.currentTime = 0;
-      }
-    };
-  }, []);
-
-  const startTimer = useCallback(() => {
-    if (endTime) {
-      setTimeLeft(calculateTimeLeft(endTime));
-      setAlarmTime(endTime);
-      addToTimerHistory({ type: 'endTime', value: endTime });
-    } else if (customMinutes) {
-      const minutes = parseInt(customMinutes, 10);
-      if (minutes > 0) {
-        setTimeLeft({ minutes, seconds: 0 });
-        setAlarmTime(calculateAlarmTime(minutes));
-        addToTimerHistory({ type: 'duration', value: customMinutes });
-      }
-    }
-    setIsRunning(true);
-    setIsEditingName(false);
-  }, [endTime, customMinutes, calculateTimeLeft, calculateAlarmTime]);
-
-  const resetTimer = useCallback(() => {
-    setIsRunning(false);
-    setEndTime('');
-    setCustomMinutes('');
-    setTimeLeft({ minutes: 0, seconds: 0 });
-    setShowYoutubeVideo(false);
-    setAlarmTime('');
-    setIsEditingName(true);
-  }, []);
-
-  // Dodaj nazwę do historii po zatwierdzeniu
-  useEffect(() => {
-    if (!isEditingName) {
-      addToNameHistory(appName);
-    }
-  }, [isEditingName, appName]);
+  const idle = !isRunning && !ringing;
 
   return (
-    <div className="min-h-screen bg-black text-cyan-400 flex flex-col items-center justify-center p-4">
-      <div className="text-center">
-      {isEditingName && (
-  <textarea
-    value={appName}
-    onChange={(e) => setAppName(e.target.value)}
-    placeholder={texts.appNamePlaceholder}
-    className="w-full max-w-md bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500 mb-4 text-center text-xl"
-    style={{ width: '300px', height: '100px' }}
-  />
-)}
-<h1
-  className="text-4xl font-bold mb-8 animate-pulse bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 text-transparent bg-clip-text p-4"
-  style={{
-    whiteSpace: 'pre-wrap',
-    textShadow: '0 0 5px #8b5cf6, 0 0 10px #8b5cf6, 0 0 20px #8b5cf6, 0 0 40px #8b5cf6',
-    animation: 'pulse-neon 1.5s infinite',
-  }}
->
-  {appName}
-</h1>
+    <div className="flex min-h-dvh flex-col items-center px-4 pt-8 pb-28">
+      <main className="flex w-full max-w-md flex-1 flex-col items-center justify-center text-center">
+        {idle && (
+          <>
+            <label htmlFor={`${ids}-name`} className="sr-only">
+              {t.appNameLabel}
+            </label>
+            <textarea
+              id={`${ids}-name`}
+              value={appName}
+              onChange={(e) => setAppName(e.target.value)}
+              placeholder={t.appNamePlaceholder}
+              rows={2}
+              maxLength={80}
+              className={`${inputClass} mb-4 resize-none text-center text-xl`}
+            />
+          </>
+        )}
 
+        <h1 className="mb-8 bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 bg-clip-text p-4 text-4xl font-bold break-words whitespace-pre-wrap text-transparent motion-safe:animate-pulse-neon">
+          {appName || t.defaultAppName}
+        </h1>
 
-        {!isRunning && (
-          <div className="space-y-4">
+        {idle && (
+          <form onSubmit={startTimer} noValidate className="w-full space-y-4">
             <div>
-              <label className="block text-sm mb-1">{texts.setEndTimeLabel}</label>
+              <label htmlFor={`${ids}-end`} className="mb-1 block text-sm">
+                {t.endTimeLabel}
+              </label>
               <input
+                id={`${ids}-end`}
                 type="time"
                 value={endTime}
                 onChange={(e) => {
                   setEndTime(e.target.value);
-                  setCustomMinutes('');
+                  setMinutes('');
                 }}
-                className="w-full bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500"
-                style={{ width: '300px', height: '50px' }}
+                className={`${inputClass} h-12 [color-scheme:dark]`}
               />
             </div>
+
             <div>
-              <label className="block text-sm mb-1">{texts.setDurationLabel}</label>
+              <label htmlFor={`${ids}-min`} className="mb-1 block text-sm">
+                {t.durationLabel}
+              </label>
               <input
-                type="number"
-                value={customMinutes}
+                id={`${ids}-min`}
+                type="text"
+                inputMode="decimal"
+                value={minutes}
                 onChange={(e) => {
-                  setCustomMinutes(e.target.value);
+                  setMinutes(e.target.value);
                   setEndTime('');
                 }}
-                placeholder={texts.setDurationLabel}
-                className="w-full bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500"
-                style={{ width: '300px', height: '50px' }}
+                placeholder={t.durationPlaceholder}
+                className={`${inputClass} h-12`}
               />
             </div>
+
             <div className="flex items-center justify-center gap-2">
-              <label className="block text-sm mb-1">{texts.useDefaultSoundLabel}</label>
               <input
+                id={`${ids}-sound`}
                 type="checkbox"
                 checked={useDefaultSound}
                 onChange={(e) => setUseDefaultSound(e.target.checked)}
-                className="w-4 h-4 text-cyan-400 focus:ring-cyan-500 rounded"
+                className="size-4 accent-cyan-400"
               />
+              <label htmlFor={`${ids}-sound`} className="text-sm">
+                {t.useDefaultSoundLabel}
+              </label>
             </div>
+
             {!useDefaultSound && (
               <div>
-                <label className="block text-sm mb-1">YouTube Video URL</label>
+                <label htmlFor={`${ids}-yt`} className="mb-1 block text-sm">
+                  {t.youtubeUrlLabel}
+                </label>
                 <input
-                  type="text"
+                  id={`${ids}-yt`}
+                  type="url"
                   value={youtubeUrl}
                   onChange={(e) => setYoutubeUrl(e.target.value)}
-                  placeholder={texts.youtubeUrlPlaceholder}
-                  className="w-full bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500"
-                  style={{ width: '300px', height: '50px' }}
+                  placeholder={t.youtubeUrlPlaceholder}
+                  className={`${inputClass} h-12`}
                 />
               </div>
             )}
-            <AnimatedButton
-              onClick={startTimer}
-              color="#22d3ee"
-              shadowColor="#22d3ee"
-            >
-              {texts.startTimer}
-            </AnimatedButton>
-          </div>
+
+            {error && (
+              <p role="alert" className="text-pink-400">
+                {error}
+              </p>
+            )}
+
+            <NeonButton type="submit" color="#22d3ee">
+              {t.startTimer}
+            </NeonButton>
+          </form>
         )}
 
         {isRunning && (
-          <div className="text-6xl font-mono mt-4">
-            {String(timeLeft.minutes).padStart(2, '0')}:{String(timeLeft.seconds).padStart(2, '0')}
+          <>
+            <div role="timer" className="mt-4 font-mono text-6xl tabular-nums sm:text-7xl">
+              {formatRemaining(remaining)}
+            </div>
+            <p className="mt-4 text-lg">
+              {t.alarmSetTo}: <span className="font-bold">{formatClock(targetAt, t.locale)}</span>
+            </p>
+          </>
+        )}
+
+        {ringing && (
+          <div role="alert" className="flex flex-col items-center gap-6">
+            <p className="text-5xl font-bold text-pink-400 motion-safe:animate-pulse">{t.timeUp}</p>
+            {!videoId && (
+              <NeonButton color="#ec4899" onClick={() => setRinging(false)} autoFocus>
+                {t.stopAlarm}
+              </NeonButton>
+            )}
           </div>
         )}
+      </main>
 
-        {isRunning && alarmTime && (
-          <p className="mt-4 text-lg">
-            {texts.alarmSetTo} <span className="font-bold">{alarmTime}</span>
-          </p>
-        )}
-
-        {showYoutubeVideo && !isMobileDevice() && (
-          <div className="fixed inset-0 bg-black bg-opacity-90 flex flex-col items-center justify-center">
-            <iframe
-              width="640"
-              height="360"
-              src={`https://www.youtube.com/embed/${getYoutubeVideoId(youtubeUrl)}?autoplay=1`} // Usunięto wyciszenie
-              title="YouTube video player"
-              frameBorder="0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            ></iframe>
-            <AnimatedButton
-              onClick={() => setShowYoutubeVideo(false)}
-              color="#ec4899"
-              shadowColor="#ec4899"
+      {ringing && videoId && (
+        <div className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/90 p-4">
+          <iframe
+            className="aspect-video w-full max-w-3xl rounded-lg"
+            src={embedUrl(videoId)}
+            title="YouTube"
+            allow="autoplay; encrypted-media; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            allowFullScreen
+          />
+          <div className="flex flex-wrap justify-center gap-4">
+            <NeonButton color="#ec4899" onClick={() => setRinging(false)} autoFocus>
+              {t.stopAlarm}
+            </NeonButton>
+            <a
+              href={watchUrl(videoId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="self-center text-cyan-400 underline underline-offset-4"
             >
-              {texts.closeVideo}
-            </AnimatedButton>
-          </div>
-        )}
-      </div>
-
-      {/* Przyciski w lewym dolnym rogu */}
-      <div className="fixed bottom-4 left-4 right-4 flex justify-between">
-        <AnimatedButton
-          onClick={resetTimer}
-          color="#ec4899"
-          shadowColor="#ec4899"
-        >
-          {texts.reset}
-        </AnimatedButton>
-        <AnimatedButton
-          onClick={() => setShowAdvanced(!showAdvanced)}
-          color="#4ade80"
-          shadowColor="#4ade80"
-        >
-          {texts.advanced}
-        </AnimatedButton>
-        <AnimatedButton
-          onClick={() => setIsEnglish(!isEnglish)}
-          color="#8b5cf6"
-          shadowColor="#8b5cf6"
-        >
-          {isEnglish ? 'PL' : 'ENG'}
-        </AnimatedButton>
-      </div>
-
-      {/* Panel zaawansowany */}
-      {showAdvanced && (
-        <div className="fixed bottom-20 left-4 right-4 bg-black border-2 border-cyan-400 rounded-lg p-4">
-          <h2 className="text-lg font-bold mb-4">{texts.advanced}</h2>
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm mb-1">{texts.history}</label>
-              <select
-                className="w-full bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500"
-                onChange={(e) => {
-                  const selectedUrl = youtubeHistory[e.target.value];
-                  if (selectedUrl) {
-                    setYoutubeUrl(selectedUrl);
-                    setShowAdvanced(false);
-                  }
-                }}
-              >
-                <option value="">Wybierz z historii YouTube</option>
-                {youtubeHistory.map((url, index) => (
-                  <option key={index} value={index}>
-                    {url}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm mb-1">{texts.timerHistory}</label>
-              <select
-                className="w-full bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500"
-                onChange={(e) => {
-                  const selectedTimer = timerHistory[e.target.value];
-                  if (selectedTimer) {
-                    if (selectedTimer.type === 'endTime') {
-                      setEndTime(selectedTimer.value);
-                      setCustomMinutes('');
-                    } else if (selectedTimer.type === 'duration') {
-                      setCustomMinutes(selectedTimer.value);
-                      setEndTime('');
-                    }
-                    setShowAdvanced(false);
-                  }
-                }}
-              >
-                <option value="">Wybierz z historii liczników</option>
-                {timerHistory.map((timer, index) => (
-                  <option key={index} value={index}>
-                    {timer.type === 'endTime' ? `End Time: ${timer.value}` : `Duration: ${timer.value} minutes`}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm mb-1">{texts.nameHistory}</label>
-              <select
-                className="w-full bg-black border-2 border-cyan-400 rounded-lg p-2 text-cyan-400 placeholder-cyan-700 focus:outline-none focus:border-purple-500"
-                onChange={(e) => {
-                  const selectedName = nameHistory[e.target.value];
-                  if (selectedName) {
-                    setAppName(selectedName);
-                    setShowAdvanced(false);
-                  }
-                }}
-              >
-                <option value="">Wybierz z historii nazw</option>
-                {nameHistory.map((name, index) => (
-                  <option key={index} value={index}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {/* Przycisk "Czyść historię" */}
-            <AnimatedButton
-              onClick={clearHistory}
-              color="#f59e0b"
-              shadowColor="#f59e0b"
-            >
-              {texts.clearHistory}
-            </AnimatedButton>
+              {t.openOnYoutube}
+            </a>
           </div>
         </div>
       )}
 
-      {/* Tekst o ciasteczkach */}
-      <footer className="w-full flex justify-center mt-8 text-sm text-cyan-400">
-        <p className="text-center">{texts.noCookies}</p>
-      </footer>
+      {showAdvanced && (
+        <section
+          id={`${ids}-advanced`}
+          aria-labelledby={`${ids}-advanced-title`}
+          className="fixed right-4 bottom-20 left-4 z-10 mx-auto max-w-xl space-y-4 rounded-lg border-2 border-cyan-400 bg-black p-4"
+        >
+          <h2 id={`${ids}-advanced-title`} className="text-lg font-bold">
+            {t.advanced}
+          </h2>
+          <HistorySelect
+            id={`${ids}-h-yt`}
+            label={t.youtubeHistory}
+            placeholder={t.pickFromHistory}
+            items={youtubeHistory.map((url) => ({ label: url, value: url }))}
+            onPick={(url) => {
+              setYoutubeUrl(url);
+              setUseDefaultSound(false);
+              setShowAdvanced(false);
+            }}
+          />
+          <HistorySelect
+            id={`${ids}-h-timer`}
+            label={t.timerHistory}
+            placeholder={t.pickFromHistory}
+            items={timerHistory.map((p) => ({
+              label: p.type === 'endTime' ? t.endTimeEntry(p.value) : t.durationEntry(p.value),
+              value: p,
+            }))}
+            onPick={(preset) => {
+              applyPreset(preset);
+              setShowAdvanced(false);
+            }}
+          />
+          <HistorySelect
+            id={`${ids}-h-name`}
+            label={t.nameHistory}
+            placeholder={t.pickFromHistory}
+            items={nameHistory.map((name) => ({ label: name, value: name }))}
+            onPick={(name) => {
+              setAppName(name);
+              setShowAdvanced(false);
+            }}
+          />
+          <NeonButton color="#f59e0b" onClick={clearHistory}>
+            {t.clearHistory}
+          </NeonButton>
+        </section>
+      )}
 
-      {/* Animacja neonowego pulsowania */}
-      <style>
-        {`
-          @keyframes pulse-neon {
-            0% {
-              text-shadow: 0 0 5px #8b5cf6, 0 0 10px #8b5cf6, 0 0 20px #8b5cf6, 0 0 40px #8b5cf6;
-            }
-            50% {
-              text-shadow: 0 0 10px #8b5cf6, 0 0 20px #8b5cf6, 0 0 40px #8b5cf6, 0 0 80px #8b5cf6;
-            }
-            100% {
-              text-shadow: 0 0 5px #8b5cf6, 0 0 10px #8b5cf6, 0 0 20px #8b5cf6, 0 0 40px #8b5cf6;
-            }
-          }
-        `}
-      </style>
+      <nav className="fixed right-4 bottom-4 left-4 flex justify-between gap-2">
+        <NeonButton color="#ec4899" onClick={resetTimer}>
+          {t.reset}
+        </NeonButton>
+        <NeonButton
+          color="#4ade80"
+          onClick={() => setShowAdvanced((v) => !v)}
+          aria-expanded={showAdvanced}
+          aria-controls={`${ids}-advanced`}
+        >
+          {t.advanced}
+        </NeonButton>
+        <NeonButton
+          color="#8b5cf6"
+          onClick={() => setLang(lang === 'pl' ? 'en' : 'pl')}
+          aria-label={t.switchLanguageLabel}
+          lang={lang === 'pl' ? 'en' : 'pl'}
+        >
+          {t.switchLanguage}
+        </NeonButton>
+      </nav>
+
+      <footer className="mt-8 max-w-md text-center text-sm text-cyan-600">
+        <p>{t.storageNotice}</p>
+      </footer>
     </div>
   );
+}
+
+type HistorySelectProps<T> = {
+  id: string;
+  label: string;
+  placeholder: string;
+  items: { label: string; value: T }[];
+  onPick: (value: T) => void;
 };
 
-export default App;
+function HistorySelect<T>({ id, label, placeholder, items, onPick }: HistorySelectProps<T>) {
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1 block text-sm">
+        {label}
+      </label>
+      <select
+        id={id}
+        value=""
+        disabled={items.length === 0}
+        onChange={(e) => {
+          const item = items[Number(e.target.value)];
+          if (item) onPick(item.value);
+        }}
+        className={`${inputClass} disabled:opacity-50`}
+      >
+        <option value="">{placeholder}</option>
+        {items.map((item, index) => (
+          <option key={`${index}-${item.label}`} value={index}>
+            {item.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}

@@ -1,55 +1,61 @@
+# Synthwave Timer (Liczniczek)
 
-# Synthwave Timer
-
-Synthwave Timer to aplikacja do odliczania czasu z motywem inspirowanym estetyką synthwave. Aplikacja pozwala ustawić czas końcowy lub czas trwania, a także wybrać dźwięk alarmu (domyślny lub z YouTube). Aplikacja jest dostępna w dwóch językach: angielskim i polskim.
+Minutnik z neonowym motywem synthwave. Odliczanie do konkretnej godziny albo przez zadaną liczbę minut, alarm dźwiękowy lub wideo z YouTube. Interfejs po polsku i angielsku.
 
 ## Funkcje
 
-- **Ustawianie czasu końcowego**: Możesz ustawić konkretny czas, w którym ma zadzwonić alarm.
-- **Ustawianie czasu trwania**: Możesz ustawić czas odliczania w minutach.
-- **Wybór dźwięku alarmu**: Możesz wybrać domyślny dźwięk alarmu lub użyć wideo z YouTube jako dźwięku.
-- **Historia**: Aplikacja przechowuje historię ustawień, takich jak URL YouTube, czas odliczania i nazwy aplikacji.
-- **Wielojęzyczność**: Aplikacja jest dostępna w języku angielskim i polskim.
-- **Motyw synthwave**: Aplikacja posiada neonowy motyw inspirowany estetyką synthwave.
+- **Godzina zakończenia** – alarm o wskazanej godzinie (jeśli już minęła, alarm ustawia się na jutro).
+- **Czas trwania** – odliczanie w minutach, także ułamkowych (`0.5`, `1,5`).
+- **Dokładne odliczanie** – czas liczony od znacznika zakończenia, więc nie „dryfuje” i działa poprawnie w karcie w tle. Odświeżenie strony nie przerywa odliczania.
+- **Alarm** – wbudowany sygnał generowany przez Web Audio API (bez zewnętrznych plików) albo film z YouTube (tryb `youtube-nocookie.com`). Wyłączenie przyciskiem lub klawiszem `Esc`.
+- **Ekran nie gaśnie** w trakcie odliczania (Screen Wake Lock API, jeśli przeglądarka wspiera).
+- **Pozostały czas w tytule karty.**
+- **Historia** ostatnich 5 liczników, nazw i adresów YouTube – tylko w `localStorage`.
+- **Dostępność** – etykiety pól, obsługa klawiatury, widoczny fokus, `prefers-reduced-motion`.
 
-## Instalacja
+> Na iOS Safari film z YouTube może wymagać dotknięcia „odtwórz” – system blokuje automatyczne odtwarzanie z dźwiękiem. Wbudowany sygnał działa bez tego ograniczenia.
 
-1. Sklonuj repozytorium:
-   ```bash
-   git clone https://github.com/twoja_nazwa_użytkownika/synthwave-timer.git
-   ```
-2. Przejdź do katalogu projektu:
-   ```bash
-   cd synthwave-timer
-   ```
-3. Zainstaluj zależności:
-   ```bash
-   npm install
-   ```
-4. Uruchom aplikację w trybie deweloperskim:
-   ```bash
-   npm run dev
-   ```
+## Wymagania
 
-## Użycie
+- Node.js 22.12+ (zalecany 24 LTS)
 
-- **Ustawianie czasu końcowego**: Wprowadź czas w formacie HH:mm w polu "Set end time".
-- **Ustawianie czasu trwania**: Wprowadź liczbę minut w polu "Set duration".
-- **Wybór dźwięku alarmu**: Zaznacz checkbox, aby użyć domyślnego dźwięku, lub wprowadź URL wideo YouTube.
-- **Rozpoczęcie odliczania**: Kliknij przycisk "Start Timer", aby rozpocząć odliczanie.
-- **Resetowanie**: Kliknij przycisk "Reset", aby zresetować odliczanie.
+## Uruchomienie
 
-## Zaawansowane opcje
+```bash
+git clone https://github.com/danwlew/licznik.git
+cd licznik
+npm ci
+npm run dev
+```
 
-- **Historia YouTube**: Możesz wybrać URL z historii YouTube, aby użyć go jako dźwięku alarmu.
-- **Historia liczników**: Możesz wybrać poprzednie ustawienia czasu odliczania.
-- **Historia nazw**: Możesz wybrać poprzednie nazwy aplikacji.
+## Skrypty
+
+| Polecenie           | Opis                                     |
+| ------------------- | ---------------------------------------- |
+| `npm run dev`       | serwer deweloperski                      |
+| `npm run build`     | sprawdzenie typów i build produkcyjny    |
+| `npm run preview`   | podgląd buildu                           |
+| `npm run lint`      | ESLint                                   |
+| `npm run typecheck` | TypeScript                               |
+| `npm test`          | testy jednostkowe (Vitest)               |
 
 ## Technologie
 
-- React: Biblioteka do budowy interfejsów użytkownika.
-- Tailwind CSS: Framework CSS do stylizacji komponentów.
-- Vite: Narzędzie do budowania aplikacji frontendowych.
+React 19 · TypeScript 6 · Vite 8 · Tailwind CSS 4 · Vitest · ESLint 10
+
+## Struktura
+
+```
+src/
+  App.tsx                 widok i logika licznika
+  i18n.ts                 teksty PL/EN
+  components/NeonButton   przycisk w stylu neon
+  hooks/useWakeLock       blokada wygaszania ekranu
+  lib/time.ts             obliczenia czasu (+ testy)
+  lib/youtube.ts          rozpoznawanie linków YouTube (+ testy)
+  lib/alarm.ts            sygnał alarmu (Web Audio)
+  lib/storage.ts          trwały stan w localStorage + migracja ze starej wersji
+```
 
 ## Licencja
 
